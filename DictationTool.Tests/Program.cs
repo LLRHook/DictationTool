@@ -5,6 +5,14 @@ using KokoroSharp.Core;
 using KokoroSharp.Processing;
 using NAudio.Wave;
 
+if (args.Length == 0) return await OfflineTests.RunAsync();
+if (args is not ["--live"])
+{
+    Console.Error.WriteLine("Run without arguments for offline tests. --live requires a model and speakers.");
+    return 2;
+}
+
+// Explicitly opt in to the original model, speaker and WAV smoke checks.
 const string TestText = "Hello world. This is a test of the text to speech pipeline.";
 int failures = 0;
 
@@ -157,103 +165,6 @@ if (synthSamples != null && synthSamples.Length > 0)
 else
 {
     Console.WriteLine("  SKIP: No samples to export (synthesis failed)");
-}
-
-// 8. Streaming synthesis with BufferedWaveProvider (10+ segments)
-Console.WriteLine("\n[8] Streaming synthesis with BufferedWaveProvider...");
-try
-{
-    var longText = string.Join(" ", Enumerable.Range(1, 12).Select(i =>
-        $"Sentence number {i} is a complete thought that should become its own segment."));
-    var normalized = TextNormalizer.Normalize(longText);
-    var tokens = Tokenizer.Tokenize(normalized, voice.GetLangCode(), true);
-    var segs = SegmentationSystem.SplitToSegments(tokens, new DefaultSegmentationConfig());
-    Console.WriteLine($"  Segment count: {segs.Count}");
-
-    var provider = new BufferedWaveProvider(KokoroPlayback.waveFormat)
-    {
-        ReadFully = true,
-        BufferDuration = TimeSpan.FromSeconds(30),
-    };
-
-    // Use a WaveOutEvent to drain the buffer (simulates real playback)
-    using var drainPlayer = new WaveOutEvent();
-    drainPlayer.Init(provider);
-
-    int streamCompleted = 0;
-    int streamExpected = segs.Count;
-    int firstFired = 0;
-    bool streamFirstCallbackOk = false;
-    var streamSynthDone = new ManualResetEventSlim(false);
-    using var cts = new CancellationTokenSource();
-    var ct = cts.Token;
-
-    var streamJob = KokoroJob.Create(segs, voice, 1.0f, (float[] samples) =>
-    {
-        var c = Interlocked.Increment(ref streamCompleted);
-        Console.WriteLine($"  Stream callback {c}/{streamExpected} ({samples.Length} samples)");
-
-        var processed = KokoroPlayback.PostProcessSamples(samples);
-        var bytes = KokoroPlayback.GetBytes(processed);
-
-        // Backpressure: wait for buffer space
-        while (provider.BufferLength - provider.BufferedBytes < bytes.Length)
-        {
-            if (ct.IsCancellationRequested) return;
-            Thread.Sleep(50);
-        }
-
-        provider.AddSamples(bytes, 0, bytes.Length);
-
-        if (Interlocked.Exchange(ref firstFired, 1) == 0)
-        {
-            streamFirstCallbackOk = true;
-            drainPlayer.Play();
-            Console.WriteLine("  First segment ready — playback started to drain buffer");
-        }
-
-        if (c >= streamExpected)
-            streamSynthDone.Set();
-    });
-
-    tts.EnqueueJob(streamJob);
-
-    var sw2 = Stopwatch.StartNew();
-    bool streamFinished = streamSynthDone.Wait(TimeSpan.FromSeconds(60));
-    sw2.Stop();
-
-    if (!streamFinished)
-    {
-        Fail($"Streaming timed out after {sw2.ElapsedMilliseconds}ms. completed={streamCompleted}/{streamExpected}");
-    }
-    else if (!streamFirstCallbackOk)
-    {
-        Fail("First-segment callback never fired");
-    }
-    else
-    {
-        Console.WriteLine($"  Total buffered bytes: {provider.BufferedBytes}");
-        Pass($"Streaming completed in {sw2.ElapsedMilliseconds}ms, {streamCompleted} segments, buffer={provider.BufferedBytes} bytes");
-    }
-}
-catch (Exception ex)
-{
-    Fail($"{ex.Message}\n  {ex.StackTrace}");
-}
-
-// 9. TextNormalizer
-Console.WriteLine("\n[9] TextNormalizer...");
-try
-{
-    var normalized = TextNormalizer.Normalize(TestText);
-    Console.WriteLine($"  Input:  \"{TestText}\"");
-    Console.WriteLine($"  Output: \"{normalized}\"");
-    if (!string.IsNullOrWhiteSpace(normalized)) Pass("Normalized successfully");
-    else Fail("Normalized to empty string");
-}
-catch (Exception ex)
-{
-    Fail(ex.Message);
 }
 
 Console.WriteLine($"\n=== Tests complete: {(failures == 0 ? "ALL PASSED" : $"{failures} FAILED")} ===");

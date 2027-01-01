@@ -1,9 +1,9 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using KokoroSharp;
 using KokoroSharp.Core;
 using KokoroSharp.Processing;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 namespace DictationTool;
@@ -11,13 +11,9 @@ namespace DictationTool;
 public partial class MainWindow : Window
 {
     private KokoroTTS? _tts;
-    private KokoroVoice? _selectedVoice;
-    private WaveOutEvent? _waveOut;
-    private BufferedWaveProvider? _bufferedProvider;
-    private bool _isPaused;
-    private CancellationTokenSource? _cts;
-    private volatile KokoroJob? _currentJob;
-    private volatile bool _synthesisComplete;
+    private PlaybackSession? _session;
+    private bool _closed;
+    private readonly Lock _preparation = new();
 
     public MainWindow()
     {
@@ -32,29 +28,44 @@ public partial class MainWindow : Window
 
         try
         {
-            var voices = await Task.Run(() =>
+            var (tts, voices) = await Task.Run(() =>
             {
-                var tts = KokoroTTS.LoadModel();
-                _tts = tts;
-                return KokoroVoiceManager.GetVoices(KokoroLanguage.AmericanEnglish)
-                    .Concat(KokoroVoiceManager.GetVoices(KokoroLanguage.BritishEnglish))
-                    .DistinctBy(v => v.Name)
-                    .OrderByDescending(v => v.Name == "af_heart")
-                    .ThenBy(v => v.Name)
-                    .ToList();
+                var model = KokoroTTS.LoadModel();
+                try
+                {
+                    var available = KokoroVoiceManager.GetVoices(KokoroLanguage.AmericanEnglish)
+                        .Concat(KokoroVoiceManager.GetVoices(KokoroLanguage.BritishEnglish))
+                        .DistinctBy(v => v.Name)
+                        .OrderByDescending(v => v.Name == "af_heart")
+                        .ThenBy(v => v.Name)
+                        .ToList();
+                    return (model, available);
+                }
+                catch
+                {
+                    model.Dispose();
+                    throw;
+                }
             });
 
-            foreach (var v in voices)
-                VoiceCombo.Items.Add(new ComboBoxItem { Content = FormatVoiceName(v.Name), Tag = v.Name });
+            if (_closed)
+            {
+                tts.Dispose();
+                return;
+            }
+            _tts = tts;
+            foreach (var voice in voices)
+                VoiceCombo.Items.Add(new ComboBoxItem { Content = FormatVoiceName(voice.Name), Tag = voice });
 
-            if (VoiceCombo.Items.Count > 0)
+            if (voices.Count > 0)
                 VoiceCombo.SelectedIndex = 0;
 
-            PlayButton.Content = "Play";
-            PlayButton.IsEnabled = true;
+            PlayButton.Content = voices.Count > 0 ? "Play" : "No voices";
+            PlayButton.IsEnabled = voices.Count > 0;
         }
         catch (Exception ex)
         {
+            if (_closed) return;
             PlayButton.Content = "Load failed";
             MessageBox.Show($"Failed to load TTS model: {ex.Message}", "Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
@@ -71,216 +82,101 @@ public partial class MainWindow : Window
         return $"{displayName} ({gender}, {region})";
     }
 
-    private void VoiceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (VoiceCombo.SelectedItem is ComboBoxItem { Tag: string voiceName })
-        {
-            try { _selectedVoice = KokoroVoiceManager.GetVoice(voiceName); }
-            catch { /* voice not found */ }
-        }
-    }
-
     private void RateSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (RateLabel is not null)
             RateLabel.Text = $"{e.NewValue:F1}x";
     }
 
-    private void Resume()
-    {
-        _waveOut?.Play();
-        _isPaused = false;
-        PauseButton.Content = "Pause";
-    }
-
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_tts == null || _selectedVoice == null) return;
+        if (_session != null || _tts == null ||
+            VoiceCombo.SelectedItem is not ComboBoxItem { Tag: KokoroVoice voice }) return;
 
         var text = InputBox.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        if (_isPaused)
-        {
-            Resume();
-            return;
-        }
-
+        var speed = (float)RateSlider.Value;
+        var session = new PlaybackSession(KokoroPlayback.waveFormat);
+        _session = session;
         InputBox.IsReadOnly = true;
         InputBox.Background = System.Windows.Media.Brushes.White;
         PlayButton.IsEnabled = false;
         PlayButton.Content = "Loading...";
         StopButton.IsEnabled = true;
 
-        var voice = _selectedVoice;
-        var speed = (float)RateSlider.Value;
-        var normalized = TextNormalizer.Normalize(text);
-
-        _cts?.Dispose();
-        _cts = new CancellationTokenSource();
-
-        _synthesisComplete = false;
-
-        var provider = new BufferedWaveProvider(KokoroPlayback.waveFormat)
-        {
-            ReadFully = true,
-            BufferDuration = TimeSpan.FromSeconds(30),
-        };
-        _bufferedProvider = provider;
-
-        _waveOut?.Dispose();
-        var player = new WaveOutEvent();
-        _waveOut = player;
-        player.Init(provider);
-
-        var ct = _cts.Token;
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                StreamingSynthesize(normalized, voice, speed, provider, onFirstSegment: () =>
-                {
-                    Dispatcher.Invoke(() =>
-                    {
-                        if (_waveOut != player) return;
-                        PlayButton.Content = "Play";
-                        PauseButton.IsEnabled = true;
-                        player.Play();
-                    });
-                }, ct);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    MessageBox.Show($"Synthesis failed: {ex.Message}", "Error",
-                        MessageBoxButton.OK, MessageBoxImage.Error);
-                    ResetState();
-                });
-            }
-        }, ct);
-
-        await WaitForPlaybackComplete(provider, ct);
-    }
-
-    private async Task WaitForPlaybackComplete(BufferedWaveProvider provider, CancellationToken ct)
-    {
         try
         {
-            while (!ct.IsCancellationRequested)
-            {
-                if (_synthesisComplete && provider.BufferedBytes == 0)
-                    break;
-                await Task.Delay(50, ct);
-            }
-        }
-        catch (OperationCanceledException) { }
+            var job = await Task.Run(() => PrepareJob(session, text, voice, speed));
+            // Stop and a new Play may both have happened during normalization.
+            if (_session != session || job == null) return;
 
-        if (!ct.IsCancellationRequested)
+            session.RegisterJobCancellation(job.Cancel);
+            _tts.EnqueueJob(job);
+            await session.PlayAsync(() => new WasapiOut(AudioClientShareMode.Shared, true, 100), () =>
+            {
+                PlayButton.Content = "Play";
+                PauseButton.IsEnabled = true;
+            });
+        }
+        catch (Exception ex)
+        {
+            if (_session != session) return;
             ResetState();
+            MessageBox.Show($"Playback failed: {ex.Message}", "Error",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            if (_session == session) ResetState();
+        }
     }
 
-    private void StreamingSynthesize(string text, KokoroVoice voice, float speed,
-        BufferedWaveProvider provider, Action onFirstSegment, CancellationToken ct)
+    private KokoroJob? PrepareJob(PlaybackSession session, string text, KokoroVoice voice, float speed)
     {
-        var tokens = Tokenizer.Tokenize(text, voice.GetLangCode(), true);
-        var segments = SegmentationSystem.SplitToSegments(tokens, new DefaultSegmentationConfig());
-
-        Debug.WriteLine($"[StreamingSynthesize] segments.Count = {segments.Count}");
-
-        if (segments.Count == 0)
+        // Don't overlap calls to the native tokenizer during rapid Stop / Play.
+        lock (_preparation)
         {
-            _synthesisComplete = true;
-            return;
-        }
+            if (session.IsEnded) return null;
+            var normalized = TextNormalizer.Normalize(text);
+            if (session.IsEnded || string.IsNullOrWhiteSpace(normalized)) return null;
+            var tokens = Tokenizer.Tokenize(normalized, voice.GetLangCode(), true);
+            if (session.IsEnded) return null;
+            var segments = SegmentationSystem.SplitToSegments(tokens, new DefaultSegmentationConfig());
+            if (segments.Count == 0 || session.IsEnded) return null;
 
-        int completed = 0;
-        int expected = segments.Count;
-        int firstFired = 0;
-
-        var job = KokoroJob.Create(segments, voice, speed, (float[] samples) =>
-        {
-            var c = Interlocked.Increment(ref completed);
-            Debug.WriteLine($"[StreamingSynthesize] Callback {c}/{expected} ({samples.Length} samples)");
-
-            var processed = KokoroPlayback.PostProcessSamples(samples);
-            var bytes = KokoroPlayback.GetBytes(processed);
-
-            // Backpressure: wait for buffer space before adding
-            while (provider.BufferLength - provider.BufferedBytes < bytes.Length)
+            int remaining = segments.Count;
+            return KokoroJob.Create(segments, voice, speed, (float[] samples) =>
             {
-                if (ct.IsCancellationRequested) return;
-                Thread.Sleep(50);
-            }
-
-            provider.AddSamples(bytes, 0, bytes.Length);
-
-            if (Interlocked.Exchange(ref firstFired, 1) == 0)
-            {
-                onFirstSegment();
-            }
-
-            if (c >= expected)
-            {
-                Debug.WriteLine("[StreamingSynthesize] All callbacks received");
-                _synthesisComplete = true;
-            }
-        });
-
-        _currentJob = job;
-        _tts!.EnqueueJob(job);
-
-        // Block until synthesis completes or is cancelled
-        while (!_synthesisComplete && !ct.IsCancellationRequested)
-        {
-            ct.WaitHandle.WaitOne(50);
-        }
-
-        if (ct.IsCancellationRequested)
-        {
-            job.Cancel();
-            throw new OperationCanceledException(ct);
+                if (session.IsEnded) return;
+                try
+                {
+                    var bytes = KokoroPlayback.GetBytes(KokoroPlayback.PostProcessSamples(samples));
+                    session.Write(bytes, last: --remaining == 0);
+                }
+                catch (Exception ex)
+                {
+                    session.End(ex);
+                }
+            });
         }
     }
 
     private void PauseButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_waveOut == null) return;
-
-        if (_isPaused)
-        {
-            Resume();
-        }
-        else
-        {
-            _waveOut.Pause();
-            _isPaused = true;
-            PauseButton.Content = "Resume";
-        }
+        if (_session == null) return;
+        if (_session.IsPaused) _session.Resume();
+        else _session.Pause();
+        PauseButton.Content = _session.IsPaused ? "Resume" : "Pause";
     }
 
-    private void StopButton_Click(object sender, RoutedEventArgs e)
-    {
-        _cts?.Cancel();
-        _currentJob?.Cancel();
-        ResetState();
-    }
+    private void StopButton_Click(object sender, RoutedEventArgs e) => ResetState();
 
     private void ResetState()
     {
-        _isPaused = false;
-        _currentJob = null;
-
-        var waveOut = _waveOut;
-        _waveOut = null;
-        waveOut?.Stop();
-        waveOut?.Dispose();
-
-        _bufferedProvider = null;
-        _synthesisComplete = false;
-
+        var session = _session;
+        _session = null;
+        session?.Dispose();
         InputBox.IsReadOnly = false;
         InputBox.ClearValue(BackgroundProperty);
         PlayButton.IsEnabled = _tts != null;
@@ -292,8 +188,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _cts?.Cancel();
-        _currentJob?.Cancel();
+        _closed = true;
         ResetState();
         _tts?.Dispose();
         base.OnClosed(e);

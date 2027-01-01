@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="DictationTool.Tests" />
     <Compile Remove="DictationTool.Tests\**" />
     <None Remove="DictationTool.Tests\**" />
   </ItemGroup>

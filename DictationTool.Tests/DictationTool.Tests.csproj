@@ -8,10 +8,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="KokoroSharp.CPU" Version="0.6.2" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\DictationTool.csproj" />
   </ItemGroup>
 

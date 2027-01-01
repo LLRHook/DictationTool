@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace DictationTool;
@@ -255,43 +256,44 @@ public static partial class TextNormalizer
     [GeneratedRegex(@"(-?\d+(?:\.\d+)?)\s*°\s*([FCfc])\b")]
     private static partial Regex ReTemp();
 
-    [GeneratedRegex(@"(\S+)\s*!=\s*(\S+)")]
+    // Start at the beginning of an operand, avoiding retries at every suffix of a long word.
+    [GeneratedRegex(@"(?<!\S)(\S+)\s*!=\s*(\S+)")]
     private static partial Regex ReNotEquals();
 
-    [GeneratedRegex(@"(\S+)\s*==\s*(\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+)\s*==\s*(\S+)")]
     private static partial Regex ReDoubleEquals();
 
-    [GeneratedRegex(@"(\S+)\s*>=\s*(\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+)\s*>=\s*(\S+)")]
     private static partial Regex ReGte();
 
-    [GeneratedRegex(@"(\S+)\s*<=\s*(\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+)\s*<=\s*(\S+)")]
     private static partial Regex ReLte();
 
-    [GeneratedRegex(@"(\S+) > (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) > (\S+)")]
     private static partial Regex ReGt();
 
-    [GeneratedRegex(@"(\S+) < (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) < (\S+)")]
     private static partial Regex ReLt();
 
-    [GeneratedRegex(@"(\S+) \+ (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) \+ (\S+)")]
     private static partial Regex RePlus();
 
-    [GeneratedRegex(@"(\S+) - (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) - (\S+)")]
     private static partial Regex ReMinus();
 
-    [GeneratedRegex(@"(\S+) \* (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) \* (\S+)")]
     private static partial Regex ReTimes();
 
-    [GeneratedRegex(@"(\S+) = (\S+)")]
+    [GeneratedRegex(@"(?<!\S)(\S+) = (\S+)")]
     private static partial Regex ReEquals();
 
-    [GeneratedRegex(@"(\w+)\^2\b")]
+    [GeneratedRegex(@"(?<!\w)(\w+)\^2\b")]
     private static partial Regex RePower2();
 
-    [GeneratedRegex(@"(\w+)\^3\b")]
+    [GeneratedRegex(@"(?<!\w)(\w+)\^3\b")]
     private static partial Regex RePower3();
 
-    [GeneratedRegex(@"(\w+)\^(\w+)")]
+    [GeneratedRegex(@"(?<!\w)(\w+)\^(\w+)")]
     private static partial Regex RePowerN();
 
     [GeneratedRegex(@"\b([a-zA-Z]+)/([a-zA-Z]+)\b")]
@@ -449,6 +451,8 @@ public static partial class TextNormalizer
 
     public static string NarrateTables(string text)
     {
+        if (!text.Contains('|')) return text;
+
         static string OxfordJoin(List<string> items) => items.Count switch
         {
             0 => "",
@@ -796,16 +800,18 @@ public static partial class TextNormalizer
 
     public static string ExpandMathOperators(string text)
     {
-        text = ReNotEquals().Replace(text, "$1 not equals $2");
-        text = ReDoubleEquals().Replace(text, "$1 equals $2");
-        text = ReGte().Replace(text, "$1 greater than or equal to $2");
-        text = ReLte().Replace(text, "$1 less than or equal to $2");
-        text = ReGt().Replace(text, "$1 greater than $2");
-        text = ReLt().Replace(text, "$1 less than $2");
-        text = RePlus().Replace(text, "$1 plus $2");
-        text = ReMinus().Replace(text, "$1 minus $2");
-        text = ReTimes().Replace(text, "$1 times $2");
-        text = ReEquals().Replace(text, "$1 equals $2");
+        // Check the required literal before running each whole-document pattern.
+        if (text.Contains("!=")) text = ReNotEquals().Replace(text, "$1 not equals $2");
+        if (text.Contains("==")) text = ReDoubleEquals().Replace(text, "$1 equals $2");
+        if (text.Contains(">=")) text = ReGte().Replace(text, "$1 greater than or equal to $2");
+        if (text.Contains("<=")) text = ReLte().Replace(text, "$1 less than or equal to $2");
+        if (text.Contains(" > ")) text = ReGt().Replace(text, "$1 greater than $2");
+        if (text.Contains(" < ")) text = ReLt().Replace(text, "$1 less than $2");
+        if (text.Contains(" + ")) text = RePlus().Replace(text, "$1 plus $2");
+        if (text.Contains(" - ")) text = ReMinus().Replace(text, "$1 minus $2");
+        if (text.Contains(" * ")) text = ReTimes().Replace(text, "$1 times $2");
+        if (text.Contains(" = ")) text = ReEquals().Replace(text, "$1 equals $2");
+        if (!text.Contains('^')) return text;
         text = RePower2().Replace(text, "$1 squared");
         text = RePower3().Replace(text, "$1 cubed");
         text = RePowerN().Replace(text, "$1 to the $2");
@@ -852,44 +858,60 @@ public static partial class TextNormalizer
     // Transform: expand_units
     // -----------------------------------------------------------------------
 
-    private static readonly Regex ReUnits = BuildUnitRegex();
-
-    private static Regex BuildUnitRegex()
-    {
-        var sorted = UnitMap.Keys.OrderByDescending(k => k.Length);
-        var pattern = @"(\d+(?:\.\d+)?)\s*(" + string.Join("|", sorted.Select(Regex.Escape)) + @")\b";
-        return new Regex(pattern, RegexOptions.Compiled);
-    }
+    [GeneratedRegex(@"(?<!\d)\d+(?:\.\d+)?\s*[a-zA-Z]+\b")]
+    private static partial Regex ReUnits();
 
     public static string ExpandUnits(string text)
-        => ReUnits.Replace(text, m =>
+    {
+        // Most numbers in prose precede ordinary words. Only allocate for known units.
+        var lookup = UnitMap.GetAlternateLookup<ReadOnlySpan<char>>();
+        StringBuilder? output = null;
+        int start = 0;
+        foreach (var match in ReUnits().EnumerateMatches(text))
         {
-            var number = m.Groups[1].Value;
-            var unitKey = m.Groups[2].Value;
-            var unit = UnitMap.GetValueOrDefault(unitKey, unitKey);
-            if (number == "1" && unit.EndsWith('s')) unit = unit[..^1];
-            return $"{number} {unit}";
-        });
+            var candidate = text.AsSpan(match.Index, match.Length);
+            int split = candidate.Length;
+            while (char.IsAsciiLetter(candidate[split - 1])) split--;
+            if (!lookup.TryGetValue(candidate[split..], out var unit)) continue;
+
+            var number = candidate[..split].TrimEnd();
+            var spoken = unit.AsSpan();
+            if (number.SequenceEqual("1") && unit.EndsWith('s')) spoken = spoken[..^1];
+            output ??= new StringBuilder(text.Length);
+            output.Append(text, start, match.Index - start).Append(number).Append(' ').Append(spoken);
+            start = match.Index + match.Length;
+        }
+        return output?.Append(text, start, text.Length - start).ToString() ?? text;
+    }
 
     // -----------------------------------------------------------------------
     // Transform: expand_abbreviations
     // -----------------------------------------------------------------------
 
-    private static readonly Dictionary<string, Regex> AbbrevRegexes = AbbrevMap.ToDictionary(
-        kv => kv.Key,
-        kv => new Regex(@"\b" + Regex.Escape(kv.Key) + @"\b", RegexOptions.Compiled)
-    );
+    // Scan once per vocabulary. Span lookups avoid allocating strings for ordinary words.
+    [GeneratedRegex(@"\b[A-Z][a-zA-Z0-9]+\b")]
+    private static partial Regex ReAbbreviation();
+
+    private static string ExpandTerms(string text, Regex candidates, Dictionary<string, string> terms,
+        string prefix = "")
+    {
+        var lookup = terms.GetAlternateLookup<ReadOnlySpan<char>>();
+        StringBuilder? output = null;
+        int start = 0;
+        foreach (var match in candidates.EnumerateMatches(text))
+        {
+            var term = text.AsSpan(match.Index, match.Length);
+            if (!lookup.TryGetValue(term, out var spoken) || term.SequenceEqual(spoken)) continue;
+
+            output ??= new StringBuilder(text.Length);
+            output.Append(text, start, match.Index - start).Append(prefix).Append(spoken);
+            start = match.Index + match.Length;
+        }
+        return output?.Append(text, start, text.Length - start).ToString() ?? text;
+    }
 
     public static string ExpandAbbreviations(string text)
-    {
-        // Handle CI/CD before general abbreviations (the slash would break \b matching)
-        text = ReCiCd().Replace(text, "C I C D");
-
-        foreach (var (abbr, expansion) in AbbrevMap)
-            text = AbbrevRegexes[abbr].Replace(text, expansion);
-
-        return text;
-    }
+        => ExpandTerms(ReCiCd().Replace(text, "C I C D"), ReAbbreviation(), AbbrevMap);
 
     // -----------------------------------------------------------------------
     // Transform: clean_file_paths
@@ -907,17 +929,11 @@ public static partial class TextNormalizer
     // Transform: clean_file_extensions
     // -----------------------------------------------------------------------
 
-    private static readonly Dictionary<string, Regex> ExtRegexes = ExtMap.ToDictionary(
-        kv => kv.Key,
-        kv => new Regex(Regex.Escape(kv.Key) + @"\b", RegexOptions.Compiled)
-    );
+    [GeneratedRegex(@"\.[a-z0-9]+\b")]
+    private static partial Regex ReExtension();
 
     public static string CleanFileExtensions(string text)
-    {
-        foreach (var (ext, spoken) in ExtMap)
-            text = ExtRegexes[ext].Replace(text, " " + spoken);
-        return text;
-    }
+        => ExpandTerms(text, ReExtension(), ExtMap, " ");
 
     // -----------------------------------------------------------------------
     // Transform: speak_decimal_numbers
@@ -977,7 +993,9 @@ public static partial class TextNormalizer
         text = text.Replace("*", "");
         text = ReHashHeading().Replace(text, "");
         text = text.Replace("|", " ");
-        text = ReSnakeCase().Replace(text, m => m.Value.Replace('_', ' '));
+        if (text.Contains('_'))
+            text = ReSnakeCase().Replace(text, m => m.Value.Replace('_', ' '));
+        if (!text.Contains('-')) return text;
         text = ReTripleHyphen().Replace(text, "$1 $2 $3");
         text = ReDoubleHyphen().Replace(text, "$1 $2");
         return text;
@@ -1014,6 +1032,9 @@ public static partial class TextNormalizer
     // Public API: full normalization pipeline
     // -----------------------------------------------------------------------
 
+    [GeneratedRegex(@"\d")]
+    private static partial Regex ReDigit();
+
     public static string Normalize(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return text;
@@ -1024,18 +1045,26 @@ public static partial class TextNormalizer
         text = StripCodeBlocks(text);
         text = CleanUrlsAndEmails(text);
         text = CleanFilePaths(text);
-        text = ExpandCurrency(text);
-        text = ExpandPercentages(text);
-        text = ExpandOrdinals(text);
-        text = StripNumberCommas(text);
-        text = ExpandTimeFormats(text);
-        text = ExpandFractionsRatios(text);
-        text = ExpandDates(text);
-        text = ExpandTemperature(text);
+        // All numeric patterns require a digit. Math substitutions never introduce digits.
+        bool hasNumbers = ReDigit().IsMatch(text);
+        if (hasNumbers)
+        {
+            text = ExpandCurrency(text);
+            text = ExpandPercentages(text);
+            text = ExpandOrdinals(text);
+            text = StripNumberCommas(text);
+            text = ExpandTimeFormats(text);
+            text = ExpandFractionsRatios(text);
+            text = ExpandDates(text);
+            text = ExpandTemperature(text);
+        }
         text = ExpandMathOperators(text);
-        text = ExpandUnits(text);
-        text = CleanVersionStrings(text);
-        text = SpeakDecimalNumbers(text);
+        if (hasNumbers)
+        {
+            text = ExpandUnits(text);
+            text = CleanVersionStrings(text);
+            text = SpeakDecimalNumbers(text);
+        }
         text = CleanFileExtensions(text);
         text = ExpandStopWords(text);
         text = ExpandAbbreviations(text);

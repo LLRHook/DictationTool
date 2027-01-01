@@ -14,7 +14,7 @@
 
             <TextBlock Text="Voice:" VerticalAlignment="Center" Margin="12,0,6,0"/>
             <ComboBox x:Name="VoiceCombo" Width="220" Height="32"
-                      SelectionChanged="VoiceCombo_SelectionChanged" Focusable="False"/>
+                      Focusable="False"/>
 
             <TextBlock Text="Speed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
             <Slider x:Name="RateSlider" Width="100" Minimum="0.5" Maximum="2.0" Value="1.0"
