@@ -4,31 +4,55 @@ using System.Security.Cryptography;
 
 namespace DictationTool;
 
-/// <summary>Optional Kokoro v1.0 weights. Only the explicit Load button can start a transfer.</summary>
+/// <summary>Kokoro v1.0 weights. A copy on disk loads at startup. Only the Load button can start a transfer.</summary>
 internal static class ModelFile
 {
     internal const string Url = "https://github.com/Lyrcaxis/KokoroSharpBinaries/releases/download/v2.0.0/kokoro.onnx";
     internal const long Size = 325508342;
     internal const string Digest = "0CFD5E79AAB70A3D8C1A57DC639835110DDB32C9F5FF4FDD1F4DB202EA43BB05";
 
-    internal static async Task<string> ResolveAsync(IProgress<int> progress, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        string provided = Path.Combine(AppContext.BaseDirectory, "kokoro.onnx");
-        if (File.Exists(provided)) return provided;
+    private const string FileName = "kokoro.onnx";
 
+    private static string CacheFolder()
+    {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrEmpty(folder)) throw new IOException("Local app storage is unavailable.");
-        string cache = Path.Combine(folder, "DictationTool", "Kokoro-v1");
-        string path = Path.Combine(cache, "kokoro.onnx");
-        if (File.Exists(path))
-        {
-            await using var file = File.OpenRead(path);
-            if (file.Length == Size && Convert.ToHexString(await SHA256.HashDataAsync(file, token)) == Digest)
-                return path;
-            throw new InvalidDataException("The cached file failed validation. Move it aside before retrying.");
-        }
+        return Path.Combine(folder, "DictationTool", "Kokoro-v1");
+    }
 
+    /// <summary>The model already on this PC, or null. Never uses the network.</summary>
+    internal static Task<string?> FindAsync(CancellationToken token) =>
+        FindAsync(AppContext.BaseDirectory, Environment.CurrentDirectory, CacheFolder(), Size, Digest, token);
+
+    internal static async Task<string?> FindAsync(string appFolder, string workingFolder, string cacheFolder,
+                                                  long size, string digest, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string provided = Path.Combine(appFolder, FileName);
+        if (File.Exists(provided)) return provided;
+
+        // Earlier builds saved the model in the working directory. Skip any other file there.
+        string earlier = Path.Combine(workingFolder, FileName);
+        if (File.Exists(earlier) && await MatchesAsync(earlier, size, digest, token)) return earlier;
+
+        string cached = Path.Combine(cacheFolder, FileName);
+        if (!File.Exists(cached)) return null;
+        if (await MatchesAsync(cached, size, digest, token)) return cached;
+        throw new InvalidDataException("The cached file failed validation. Move it aside before retrying.");
+    }
+
+    private static async Task<bool> MatchesAsync(string path, long size, string digest, CancellationToken token)
+    {
+        await using var file = File.OpenRead(path);
+        return file.Length == size && Convert.ToHexString(await SHA256.HashDataAsync(file, token)) == digest;
+    }
+
+    internal static async Task<string> ResolveAsync(IProgress<int> progress, CancellationToken token)
+    {
+        if (await FindAsync(token) is { } local) return local;
+
+        string cache = CacheFolder();
+        string path = Path.Combine(cache, FileName);
         Directory.CreateDirectory(cache);
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         await using var source = await client.GetStreamAsync(Url, token);

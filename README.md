@@ -1,6 +1,6 @@
 # DictationTool
 
-A local Windows document reader. Listen with an installed Windows voice, review what will be spoken and save one section as a WAV. The editor opens without downloading a model.
+A local Windows document reader. Listen with the Kokoro voice or an installed Windows voice, review what will be spoken and save one section as a WAV. Kokoro loads at startup when its model is on this PC. The editor opens without downloading anything.
 
 ## Read a draft
 
@@ -22,8 +22,8 @@ A local Windows document reader. Listen with an installed Windows voice, review 
 
 - Windows with the .NET 10 desktop runtime, or a self-contained Windows build
 - A compatible installed Windows speech voice for offline playback without weights. Preview works without a voice.
-- **Load Kokoro** is optional. Put your compatible `kokoro.onnx` next to the executable to use it offline. An earlier build may have stored this file in its working directory.
-- Without an adjacent file, the button uses the [v2.0.0 release of the model files](https://github.com/Lyrcaxis/KokoroSharpBinaries/releases/tag/v2.0.0). It checks the size and SHA-256 of the 325.5 MB model before saving it in `%LOCALAPPDATA%\DictationTool\Kokoro-v1`. Stop cancels the transfer. If the cached file is damaged, move it aside before retrying. Synthesis runs locally.
+- Kokoro loads at every start if its model is next to the executable, in the working directory where earlier builds saved it, or in the cache below. Press Escape while it loads to use a Windows voice instead. Put your own compatible `kokoro.onnx` next to the executable to use it offline.
+- If no model is found, **Load Kokoro** downloads the [v2.0.0 release of the model files](https://github.com/Lyrcaxis/KokoroSharpBinaries/releases/tag/v2.0.0). It checks the size and SHA-256 of the 325.5 MB model before saving it in `%LOCALAPPDATA%\DictationTool\Kokoro-v1`. Stop cancels the transfer. If the cached file is damaged, move it aside before retrying. Synthesis runs locally.
 
 ## One-shot export
 

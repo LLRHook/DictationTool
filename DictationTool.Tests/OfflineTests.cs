@@ -21,6 +21,7 @@ internal static class OfflineTests
             ("WAV drain handles pause, failure and cancellation", FileDrain),
             ("Local export arguments and overwrite guard", ExportArguments),
             ("Optional model download validation", ModelIntegrity),
+            ("Model lookup order at startup", ModelLookup),
             ("Oversized first callback and ordered drain", OversizedCallback),
             ("Underrun, pause, resume and final short read", Underrun),
             ("Cancel job before releasing a blocked writer", CancelBeforeRelease),
@@ -188,6 +189,43 @@ internal static class OfflineTests
             File.Delete(file);
             dir.Delete();
         }
+    }
+
+    private static async Task ModelLookup()
+    {
+        byte[] content = [1, 2, 3, 4];
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
+        var root = Directory.CreateTempSubdirectory("reader-lookup-");
+        try
+        {
+            string app = root.CreateSubdirectory("app").FullName;
+            string work = root.CreateSubdirectory("work").FullName;
+            string cache = Path.Combine(root.FullName, "cache");
+            Task<string?> Find() => ModelFile.FindAsync(app, work, cache, content.Length, digest, default);
+            string Model(string folder) => Path.Combine(folder, "kokoro.onnx");
+
+            Check(await Find() is null); // Nothing on disk, and no folder or download is created.
+            Check(!Directory.Exists(cache));
+
+            Directory.CreateDirectory(cache);
+            File.WriteAllBytes(Model(cache), content);
+            Check(await Find() == Model(cache));
+
+            File.WriteAllBytes(Model(work), [9, 9, 9, 9]); // Some other model in the working folder.
+            Check(await Find() == Model(cache));
+            File.WriteAllBytes(Model(work), content); // The copy an earlier build saved.
+            Check(await Find() == Model(work));
+
+            File.WriteAllBytes(Model(app), [7]); // A file beside the executable is the user's choice.
+            Check(await Find() == Model(app));
+
+            File.Delete(Model(app));
+            File.Delete(Model(work));
+            File.WriteAllBytes(Model(cache), [0]);
+            try { await Find(); throw new Exception("A damaged cached model was accepted."); }
+            catch (InvalidDataException) { }
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private sealed class CancelProgress(CancellationTokenSource source) : IProgress<int>

@@ -27,10 +27,11 @@ public partial class MainWindow : Window
     private string _spoken = "";
     internal Task PreviewReady { get; private set; } = Task.CompletedTask;
     internal Task VoicesReady { get; private set; } = Task.CompletedTask;
+    internal Task KokoroReady { get; private set; } = Task.CompletedTask;
 
-    public MainWindow() : this(true) { }
+    public MainWindow() : this(discoverVoices: true, loadKokoro: true) { }
 
-    internal MainWindow(bool discoverVoices)
+    internal MainWindow(bool discoverVoices, bool loadKokoro = false)
     {
         InitializeComponent();
         if (SystemParameters.HighContrast)
@@ -47,6 +48,8 @@ public partial class MainWindow : Window
         DocumentStatus.Text = "Preview stays on this device. Select a Markdown heading to replay a section.";
         UpdateControls();
         if (discoverVoices) VoicesReady = DiscoverVoicesAsync();
+        // Kokoro is the main voice. Load it on every start when it is already on this PC.
+        if (loadKokoro) KokoroReady = LoadKokoroAsync(download: false);
     }
 
     private async Task DiscoverVoicesAsync()
@@ -73,7 +76,12 @@ public partial class MainWindow : Window
 
     private async void KokoroButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_tts is not null || !KokoroButton.IsEnabled) return;
+        if (KokoroButton.IsEnabled) await LoadKokoroAsync(download: true);
+    }
+
+    private async Task LoadKokoroAsync(bool download)
+    {
+        if (_tts is not null || LoadingModel) return;
         using var cancel = new CancellationTokenSource();
         _download = cancel;
         var progress = new Progress<int>(percent =>
@@ -82,12 +90,22 @@ public partial class MainWindow : Window
                 AudioStatus.Text = percent < 100 ? $"Downloading Kokoro · {percent}% · Escape to cancel"
                     : "Verifying the model and loading voices…";
         });
-        AudioStatus.Text = "Loading Kokoro. First use may download about 320 MB. Preview is still available.";
+        AudioStatus.Text = download
+            ? "Loading Kokoro. First use may download about 320 MB. Preview is still available."
+            : "Looking for Kokoro on this PC. Escape to use a Windows voice.";
         UpdateControls();
         try
         {
-            string path = await Task.Run(() => ModelFile.ResolveAsync(progress, cancel.Token));
+            string? path = await Task.Run(async () => download
+                ? await ModelFile.ResolveAsync(progress, cancel.Token)
+                : await ModelFile.FindAsync(cancel.Token));
             cancel.Token.ThrowIfCancellationRequested();
+            if (path is null)
+            {
+                if (!_closed) AudioStatus.Text = "Choose Load Kokoro for the natural voice. It downloads about 320 MB once.";
+                return;
+            }
+            if (!_closed) AudioStatus.Text = "Loading Kokoro. Preview is still available.";
             var (tts, voices) = await Task.Run(() =>
             {
                 var model = new KokoroNarrator(path);
