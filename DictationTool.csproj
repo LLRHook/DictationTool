@@ -15,7 +15,30 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="KokoroSharp.CPU" Version="0.6.2" />
+    <PackageReference Include="KokoroSharp.CPU" Version="0.8.5" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
+    <PackageReference Include="System.Speech" Version="10.0.16" />
   </ItemGroup>
 
+  <!-- A standalone application does not link native development libraries. -->
+  <Target Name="ExcludeLinkLibraries" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Extension)' == '.lib'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- KokoroSharp's package target copies voices into the build tree only. -->
+  <Target Name="PublishKokoroVoices" AfterTargets="Publish">
+    <ItemGroup>
+      <!-- Only the US and UK English voice groups are selectable in this reader. -->
+      <KokoroVoiceFile Include="$(TargetDir)voices\**\af_*.npy;$(TargetDir)voices\**\am_*.npy" />
+      <KokoroVoiceFile Include="$(TargetDir)voices\**\bf_*.npy;$(TargetDir)voices\**\bm_*.npy" />
+    </ItemGroup>
+    <Error Condition="'@(KokoroVoiceFile)' == ''" Text="Kokoro voices are missing from the build." />
+    <Copy SourceFiles="$(TargetDir)voices\LICENSE;$(TargetDir)voices\VOICES.md" DestinationFolder="$(PublishDir)voices" />
+    <Copy SourceFiles="@(KokoroVoiceFile)" SkipUnchangedFiles="true"
+          DestinationFiles="@(KokoroVoiceFile->'$(PublishDir)voices\%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
 </Project>

@@ -1,36 +1,196 @@
 <Window x:Class="DictationTool.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Dictation Tool" Height="600" Width="800"
-        WindowStartupLocation="CenterScreen">
-    <DockPanel Margin="12">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-            <Button x:Name="PlayButton" Content="Play" Width="90" Height="32"
-                    Click="PlayButton_Click" Margin="0,0,6,0" Focusable="False"/>
-            <Button x:Name="PauseButton" Content="Pause" Width="90" Height="32"
-                    Click="PauseButton_Click" Margin="0,0,6,0" IsEnabled="False" Focusable="False"/>
-            <Button x:Name="StopButton" Content="Stop" Width="90" Height="32"
-                    Click="StopButton_Click" Margin="0,0,6,0" IsEnabled="False" Focusable="False"/>
+        Title="Document reader · Dictation Tool" Height="765" Width="1100"
+        MinHeight="610" MinWidth="690" FontFamily="Segoe UI" FontSize="14"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
+        Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink}"
+        PreviewKeyDown="Window_PreviewKeyDown" SizeChanged="Window_SizeChanged">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Paper" Color="#F6F5F0"/>
+        <SolidColorBrush x:Key="Ink" Color="#172B37"/>
+        <SolidColorBrush x:Key="Muted" Color="#47606B"/>
+        <SolidColorBrush x:Key="Edge" Color="#A6B9BC"/>
+        <SolidColorBrush x:Key="Accent" Color="#00635E"/>
+        <SolidColorBrush x:Key="ActiveText" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="Page" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="Preview" Color="#EDF5F0"/>
 
-            <TextBlock Text="Voice:" VerticalAlignment="Center" Margin="12,0,6,0"/>
-            <ComboBox x:Name="VoiceCombo" Width="220" Height="32"
-                      Focusable="False"/>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+        </Style>
+        <Style x:Key="Kicker" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Background" Value="{DynamicResource Page}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="5" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="Surface" Property="Opacity" Value=".86"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Opacity" Value=".75"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Surface" Property="Opacity" Value=".56"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="9,4"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Background" Value="{DynamicResource Page}"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="TextBlock.LineHeight" Value="25"/>
+        </Style>
+    </Window.Resources>
 
-            <TextBlock Text="Speed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
-            <Slider x:Name="RateSlider" Width="100" Minimum="0.5" Maximum="2.0" Value="1.0"
-                    VerticalAlignment="Center" IsSnapToTickEnabled="True" TickFrequency="0.1"
-                    ValueChanged="RateSlider_ValueChanged" Focusable="False"/>
-            <TextBlock x:Name="RateLabel" Text="1.0x" VerticalAlignment="Center" Width="30" Margin="4,0,0,0"/>
+    <Grid Margin="22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,14">
+            <Button x:Name="OpenButton" Content="_Open text…" Click="OpenButton_Click"
+                    ToolTip="Open a local .txt or .md document (Ctrl+O)"
+                    VerticalAlignment="Center" DockPanel.Dock="Right"/>
+            <StackPanel>
+                <TextBlock Text="DICTATION TOOL    /    LOCAL READING" Style="{StaticResource Kicker}"/>
+                <TextBlock Text="Document reader" FontFamily="Georgia" FontSize="32" Margin="0,2,0,0"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Grid Grid.Row="1" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Content="_Section" Target="{Binding ElementName=SectionCombo}" Padding="0,0,12,0"
+                   Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
+            <ComboBox x:Name="SectionCombo" Grid.Column="1" AutomationProperties.Name="Reading section"
+                      SelectionChanged="SectionCombo_SelectionChanged" IsTextSearchEnabled="True"/>
+            <CheckBox x:Name="SkipCode" Grid.Column="2" Margin="18,0,0,0" IsChecked="True"
+                      Foreground="{DynamicResource Ink}" VerticalAlignment="Center" Content="Skip _code blocks"
+                      ToolTip="Skip fenced Markdown code. Clear to hear a short description instead."
+                      Checked="SkipCode_Changed" Unchecked="SkipCode_Changed"/>
+        </Grid>
+
+        <Grid x:Name="Editors" Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition x:Name="RightColumn" Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/><RowDefinition x:Name="LowerRow" Height="0"/>
+            </Grid.RowDefinitions>
+            <DockPanel x:Name="SourcePanel" Margin="0,0,8,0">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,7">
+                    <TextBlock x:Name="SourceCount" Style="{StaticResource Caption}"
+                               VerticalAlignment="Center" DockPanel.Dock="Right"/>
+                    <TextBlock FontWeight="SemiBold" Text="Source" FontSize="16"/>
+                </DockPanel>
+                <Border BorderThickness="1" BorderBrush="{DynamicResource Edge}" Background="{DynamicResource Page}"
+                        CornerRadius="5" Padding="3">
+                    <Grid>
+                        <TextBox x:Name="InputBox" AutomationProperties.Name="Source document"
+                                 AcceptsReturn="True" UndoLimit="100" TextChanged="InputBox_TextChanged"/>
+                        <TextBlock x:Name="Hint" Margin="12" IsHitTestVisible="False" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Muted}" FontSize="15"
+                                   Text="Paste text or open a document. Start sections with # headings."/>
+                    </Grid>
+                </Border>
+            </DockPanel>
+            <DockPanel x:Name="PreviewPanel" Grid.Column="1" Margin="8,0,0,0">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,7">
+                    <TextBlock x:Name="PreviewCount" Style="{StaticResource Caption}"
+                               VerticalAlignment="Center" DockPanel.Dock="Right"/>
+                    <TextBlock FontWeight="SemiBold" Text="Spoken preview" FontSize="16"/>
+                </DockPanel>
+                <Border BorderThickness="1" BorderBrush="{DynamicResource Edge}"
+                        Background="{DynamicResource Preview}" CornerRadius="5" Padding="3">
+                    <TextBox x:Name="PreviewBox" AutomationProperties.Name="Spoken preview" IsReadOnly="True"
+                             IsUndoEnabled="False" FontFamily="Georgia" FontSize="17"
+                             Background="{DynamicResource Preview}"/>
+                </Border>
+            </DockPanel>
+        </Grid>
+
+        <TextBlock Grid.Row="3" x:Name="DocumentStatus" Margin="0,8,0,12"
+                   Style="{StaticResource Caption}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Content="_Voice" Foreground="{DynamicResource Ink}" Target="{Binding ElementName=VoiceCombo}"
+                   VerticalAlignment="Center" Padding="0,0,12,0"/>
+            <ComboBox Grid.Column="1" x:Name="VoiceCombo" AutomationProperties.Name="Reading voice"
+                      SelectionChanged="VoiceCombo_SelectionChanged" DisplayMemberPath="DisplayName"/>
+            <Button Grid.Column="2" x:Name="KokoroButton" Margin="10,0,16,0"
+                    Content="Load _Kokoro" Click="KokoroButton_Click"
+                    ToolTip="First use may download about 320 MB. Text stays on this device."/>
+            <Slider Grid.Column="3" x:Name="RateSlider" Minimum="0.5" Maximum="2.0" Width="114"
+                    Value="1.0" VerticalAlignment="Center" IsSnapToTickEnabled="True" TickFrequency="0.1"
+                    ValueChanged="RateSlider_ValueChanged" AutomationProperties.Name="Speech speed"
+                    ToolTip="Windows voices use approximate speed steps. Kokoro uses the displayed multiplier."/>
+            <TextBlock Grid.Column="4" x:Name="RateLabel" Text="1.0×" Width="42"
+                       VerticalAlignment="Center" Margin="5,0,0,0"/>
+        </Grid>
+
+        <StackPanel Grid.Row="5" Margin="0,12,0,0">
+            <DockPanel>
+                <Button x:Name="SaveButton" Content="Save _WAV…" DockPanel.Dock="Right"
+                        Click="SaveButton_Click" ToolTip="Export the preview with the selected voice"
+                        ToolTipService.ShowOnDisabled="True" IsEnabled="False"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="PlayButton" Content="_Play" MinWidth="108" IsEnabled="False"
+                            Click="PlayButton_Click" Background="{DynamicResource Accent}"
+                            BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource ActiveText}"
+                            ToolTip="Play this preview (Ctrl+Enter)" Margin="0,0,8,0"/>
+                    <Button x:Name="PauseButton" Content="Pause" MinWidth="95" IsEnabled="False"
+                            Click="PauseButton_Click" Margin="0,0,8,0"/>
+                    <Button x:Name="StopButton" Content="Stop" MinWidth="88" IsEnabled="False"
+                            ToolTip="Stop playback or cancel export (Esc)" Click="StopButton_Click"/>
+                </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="AudioStatus" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Caption}"
+                       Margin="0,8,0,0" TextWrapping="Wrap" Text="Looking for installed Windows voices…"/>
         </StackPanel>
-
-        <TextBox x:Name="InputBox"
-                 AcceptsReturn="True"
-                 AcceptsTab="True"
-                 TextWrapping="Wrap"
-                 VerticalScrollBarVisibility="Auto"
-                 FontSize="16"
-                 FontFamily="Segoe UI"
-                 Padding="8">
-        </TextBox>
-    </DockPanel>
+    </Grid>
 </Window>

@@ -1,3 +1,4 @@
+using System.IO;
 using DictationTool;
 using NAudio.Wave;
 
@@ -12,6 +13,14 @@ internal static class OfflineTests
         [
             ("Normalization and exact word boundaries", Normalization),
             ("Unit replacements and numbered prose", Units),
+            ("Heading order, preface and cached replay", Sections),
+            ("Code markers and incomplete fences", Fences),
+            ("Windows speech chunking and Unicode", Chunks),
+            ("Preview cancellation and invalid choices", Cancellation),
+            ("Hidden WPF editor and section changes", () => EditorChecks.RunAsync()),
+            ("WAV drain handles pause, failure and cancellation", FileDrain),
+            ("Local export arguments and overwrite guard", ExportArguments),
+            ("Optional model download validation", ModelIntegrity),
             ("Oversized first callback and ordered drain", OversizedCallback),
             ("Underrun, pause, resume and final short read", Underrun),
             ("Cancel job before releasing a blocked writer", CancelBeforeRelease),
@@ -69,6 +78,193 @@ internal static class OfflineTests
         var prose = "In 2025 we counted 72 items across 17 groups. 1mb 4MS 5KB_2 6GBé 9Hz2";
         Check(ReferenceEquals(prose, TextNormalizer.ExpandUnits(prose)));
         return Task.CompletedTask;
+    }
+
+    private static Task Sections()
+    {
+        string raw = "Opening note.\r\n# One\r\nSee the API.\r## Two ##\nCosts 20%.\n# One\nFinal line.";
+        var doc = ReviewDocument.Parse(raw, true);
+        Check(doc.Choices.SequenceEqual(["Whole document", "1. Introduction", "2. One", "3. Two", "4. One"]));
+        Check(doc.Offset(0) == 0 && doc.Offset(3) == raw.IndexOf("## Two", StringComparison.Ordinal));
+        var full = doc.Speakable(0);
+        Check(ReferenceEquals(full, doc.Speakable(0)));
+        Check(ReferenceEquals(doc.Speakable(3), doc.Speakable(3)));
+        Check(full == string.Join("\n\n", Enumerable.Range(1, 4).Select(i => doc.Speakable(i))));
+        Check(doc.Speakable(2).Contains("A P I") && !doc.Speakable(2).Contains("Final"));
+        Check(doc.Speakable(3).Contains("percent"));
+        Check(ReviewDocument.Parse("   ", true).Speakable(0) == "");
+        Check(ReviewDocument.Parse("# Heading\nBody.", true).Choices.Length == 1);
+        return Task.CompletedTask;
+    }
+
+    private static Task Fences()
+    {
+        const string raw = "# Notes\nBefore.\n````cs\n# Hidden\n```\nSecret\n````\nAfter.\n" +
+            "~~~python\n# Hidden too\n~~~\n## News\nVisible.\n```sh\nHidden tail";
+        foreach (bool skip in new[] { true, false })
+        {
+            var doc = ReviewDocument.Parse(raw, skip);
+            Check(doc.CodeBlocks == 3 && doc.Choices.Length == 3);
+            string spoken = doc.Speakable(0);
+            Check(!spoken.Contains("Secret") && !spoken.Contains("Hidden") && spoken.Contains("After"));
+            Check(spoken.Contains("Here is a") != skip);
+            Check(doc.Speakable(2).Contains("Visible"));
+        }
+        Check(ReviewDocument.Parse("  # Good\n    ## Bad\n#No\n####### Not\n# Good too", false)
+            .Choices.Length == 3);
+        return Task.CompletedTask;
+    }
+
+    private static Task Chunks()
+    {
+        const string text = "One. Two. Three.   Four\nFive.";
+        var chunks = WindowsNarrator.Chunks(text, 10).ToArray();
+        Check(chunks[0] == "One. Two." && chunks.All(x => x.Length <= 10));
+        Check(string.Concat(chunks).Replace(" ", "") == "One.Two.Three.FourFive.");
+        string longToken = string.Concat(Enumerable.Repeat("1234567😀xyz", 100));
+        foreach (int limit in new[] { 8, 17, 63, 320 })
+        {
+            var batch = WindowsNarrator.Chunks(longToken, limit).ToList();
+            Check(batch.All(x => x.Length <= limit && !char.IsHighSurrogate(x[^1]) && !char.IsLowSurrogate(x[0])));
+            Check(string.Concat(batch) == longToken);
+        }
+        Check(!WindowsNarrator.Chunks(" \n\t ").Any());
+        return Task.CompletedTask;
+    }
+
+    private static Task Cancellation()
+    {
+        var token = new CancellationToken(canceled: true);
+        var document = ReviewDocument.Parse("Abc", true);
+        try { document.Speakable(0, token); throw new Exception(); }
+        catch (OperationCanceledException) { }
+        try { ReviewDocument.Parse("Abc", true, token); throw new Exception(); }
+        catch (OperationCanceledException) { }
+        try { WindowsNarrator.Save("unused.wav", "Abc", "none", 1, token); throw new Exception(); }
+        catch (OperationCanceledException) { }
+        foreach (int n in new[] { -1, 1, int.MaxValue })
+        {
+            try { document.Speakable(n); throw new Exception(); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        return Task.CompletedTask;
+    }
+
+    private static async Task ModelIntegrity()
+    {
+        byte[] content = Enumerable.Range(0, 420001).Select(i => (byte)i).ToArray();
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
+        var dir = Directory.CreateTempSubdirectory("reader-transfer-");
+        string file = Path.Combine(dir.FullName, "sample.bin");
+        try
+        {
+            foreach (var (size, hash) in new[] { (content.Length - 1, digest), (content.Length + 1, digest),
+                                                (content.Length, "mismatch") })
+            {
+                using var stream = new MemoryStream(content);
+                try { await ModelFile.StoreAsync(stream, file, size, hash, null, default); throw new Exception(); }
+                catch (InvalidDataException) { }
+                Check(!dir.EnumerateFiles().Any());
+            }
+            using var cancel = new CancellationTokenSource();
+            using var sample = new MemoryStream(content);
+            try
+            {
+                await ModelFile.StoreAsync(sample, file, content.Length, digest, new CancelProgress(cancel), cancel.Token);
+                throw new Exception();
+            }
+            catch (OperationCanceledException) { }
+            Check(!dir.EnumerateFiles().Any());
+            sample.Position = 0;
+            await ModelFile.StoreAsync(sample, file, content.Length, digest, null, default);
+            Check(File.ReadAllBytes(file).SequenceEqual(content));
+            sample.Position = 0;
+            try { await ModelFile.StoreAsync(sample, file, content.Length, digest, null, default); throw new Exception(); }
+            catch (IOException) { }
+            Check(dir.EnumerateFiles().Count() == 1);
+        }
+        finally
+        {
+            File.Delete(file);
+            dir.Delete();
+        }
+    }
+
+    private sealed class CancelProgress(CancellationTokenSource source) : IProgress<int>
+    {
+        public void Report(int value) => source.Cancel();
+    }
+
+    private static Task ExportArguments()
+    {
+        var r = ExportCommand.Parse(["--export", "in.md", "out.wav", "--model", "m.onnx",
+                                     "--voice", "af_heart", "--section", "2"]);
+        Check(r is { Section: 2, Model: "m.onnx", Voice: "af_heart" });
+        Check(ExportCommand.Parse(["--export", "x", "out.WAV"]) is { Section: 0, Model: null });
+        Check(ExportCommand.Parse(["--export", "x", "out.md"]) is null);
+        Check(ExportCommand.Parse(["--export", "x", "out.wav", "--voice"]) is null);
+        Check(ExportCommand.Parse(["--export", "x", "out.wav", "--section", "-1"]) is null);
+        Check(ExportCommand.Parse(["--export", "x", "out.wav", "--section", "1", "--section", "2"]) is null);
+        Check(ExportCommand.Parse(["--export", "x", "out.wav", "--invalid", "2"]) is null);
+        var folder = Directory.CreateTempSubdirectory("dictation-export-");
+        string path = Path.Combine(folder.FullName, "new.wav");
+        try
+        {
+            Check(ExportCommand.Run(["--export", path, path]) == 4);
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                AudioExport.Save(path, Format, cancel.Token, w =>
+                {
+                    w.Write([1, 2], 0, 2);
+                    cancel.Cancel();
+                });
+                throw new Exception();
+            }
+            catch (OperationCanceledException) { }
+            Check(!folder.EnumerateFiles().Any());
+            File.WriteAllText(path, "previous");
+            Check(ExportCommand.Run(["--export", path, path]) == 3);
+            Check(File.ReadAllText(path) == "previous");
+        }
+        finally
+        {
+            File.Delete(path);
+            folder.Delete();
+        }
+        return Task.CompletedTask;
+    }
+
+    private static async Task FileDrain()
+    {
+        using var memory = new MemoryStream();
+        using (var session = new PlaybackSession(Format))
+        {
+            var block = Enumerable.Range(0, 100_000).Select(i => (byte)i).ToArray();
+            var drain = Task.Run(() => session.DrainTo(memory, CancellationToken.None));
+            await Task.Run(() => session.Write(block, false));
+            session.Write([1, 2], true);
+            await drain;
+            Check(memory.Length == block.Length + 2);
+            Check(memory.ToArray().Take(block.Length).SequenceEqual(block));
+        }
+        using (var session = new PlaybackSession(Format))
+        {
+            var drain = Task.Run(() => session.DrainTo(memory, CancellationToken.None));
+            var error = new InvalidOperationException("fixture");
+            session.End(error);
+            try { await drain; throw new Exception("Expected producer error"); }
+            catch (InvalidOperationException ex) when (ex == error) { }
+        }
+        using (var session = new PlaybackSession(Format))
+        using (var cancel = new CancellationTokenSource())
+        {
+            var drain = Task.Run(() => session.DrainTo(memory, cancel.Token));
+            cancel.Cancel();
+            try { await drain; throw new Exception("Expected cancellation"); }
+            catch (OperationCanceledException) { }
+            Check(session.IsEnded);
+        }
     }
 
     private static async Task OversizedCallback()

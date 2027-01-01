@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.ExceptionServices;
 using NAudio.Utils;
 using NAudio.Wave;
@@ -49,9 +50,11 @@ internal sealed class PlaybackSession : IWaveProvider, IDisposable
                 offset += _buffer.Write(bytes, offset, bytes.Length - offset);
                 // Start draining even if the first callback alone exceeds capacity.
                 _ready.TrySetResult();
+                Monitor.PulseAll(_buffer);
             }
 
             _complete = last;
+            Monitor.PulseAll(_buffer);
             if (last && !_ready.Task.IsCompleted)
                 End(); // All callbacks were empty. Don't open an output device.
         }
@@ -69,6 +72,29 @@ internal sealed class PlaybackSession : IWaveProvider, IDisposable
             // Temporary starvation must not signal EOF while synthesis is in progress.
             Array.Clear(buffer, offset + read, count - read);
             return count;
+        }
+    }
+
+    // A file has no playback clock. Block on underruns, never insert device silence.
+    internal void DrainTo(Stream file, CancellationToken cancellation)
+    {
+        using var registration = cancellation.Register(() => End());
+        var bytes = new byte[WaveFormat.BlockAlign * 4096];
+        while (true)
+        {
+            int size;
+            lock (_buffer)
+            {
+                while (_buffer.Count == 0 && !_complete && !IsEnded)
+                    Monitor.Wait(_buffer);
+                cancellation.ThrowIfCancellationRequested();
+                if (IsEnded && _ended.Task.GetAwaiter().GetResult() is { } error)
+                    ExceptionDispatchInfo.Throw(error);
+                size = _buffer.Read(bytes, 0, bytes.Length);
+                if (size == 0) return;
+                Monitor.PulseAll(_buffer);
+            }
+            file.Write(bytes, 0, size);
         }
     }
 

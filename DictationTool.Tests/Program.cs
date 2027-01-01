@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using DictationTool;
 using KokoroSharp;
 using KokoroSharp.Core;
@@ -6,9 +7,61 @@ using KokoroSharp.Processing;
 using NAudio.Wave;
 
 if (args.Length == 0) return await OfflineTests.RunAsync();
+if (args is ["--kokoro-file", var modelPath, var target])
+{
+    if (!File.Exists(modelPath)) return 2;
+    var clock = Stopwatch.StartNew();
+    using var narrator = new KokoroNarrator(Path.GetFullPath(modelPath));
+    var installed = KokoroNarrator.Voices();
+    Console.WriteLine($"Loaded in {clock.Elapsed.TotalSeconds:F3} s. English voices: {installed.Count}");
+    if (installed.Count == 0) return 1;
+    var doc = ReviewDocument.Parse("# Summary\nThis is the first paragraph.\n~~~\nnever read this\n~~~\n" +
+        "# Reading notes\nThe second section is ready. Listen again to review a sentence.", true);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+    clock.Restart();
+    narrator.Save(target, doc.Speakable(2), installed[0], 1, timeout.Token);
+    Console.WriteLine($"WAV ready in {clock.Elapsed.TotalSeconds:F3} s.");
+    using var wave = new WaveFileReader(target);
+    var data = new byte[8192];
+    bool hasSignal = false;
+    int count;
+    while ((count = wave.Read(data, 0, data.Length)) > 0)
+        hasSignal |= data.AsSpan(0, count).ContainsAnyExcept((byte)0);
+    Console.WriteLine($"WAV {wave.TotalTime.TotalSeconds:F3} seconds, {wave.WaveFormat}, signal {hasSignal}");
+    return wave.TotalTime.TotalSeconds > 0 && hasSignal ? 0 : 1;
+}
+if (args is ["--preview", var folder])
+{
+    await EditorChecks.RunAsync(folder);
+    return 0;
+}
+if (args is ["--speech-file", var samplePath])
+{
+    // Use a local Windows voice only. This never opens an audio output device.
+    string[] voices = WindowsNarrator.Voices();
+    Console.WriteLine($"Installed voices: {voices.Length}");
+    if (voices.Length == 0) return 3;
+    string input = "# Summary\nThis is the first paragraph.\n~~~\nnever read this\n~~~\n" +
+                   "# Reading notes\nThe second section is ready. Listen again to review a sentence.";
+    var plan = ReviewDocument.Parse(input, skipFences: true);
+    string text = plan.Speakable(2);
+    var t = Stopwatch.StartNew();
+    WindowsNarrator.Save(samplePath, text, voices[0], 1);
+    Console.WriteLine($"Rendered {text.Length} characters in {t.Elapsed.TotalMilliseconds:F2} ms.");
+    using var reader = new WaveFileReader(samplePath);
+    if (reader.WaveFormat.SampleRate != 22050 || reader.WaveFormat.Channels != 1 ||
+        reader.WaveFormat.BitsPerSample != 16 || reader.TotalTime <= TimeSpan.Zero) return 1;
+    var buffer = new byte[4096];
+    bool audio = false;
+    int framesRead;
+    while ((framesRead = reader.Read(buffer, 0, buffer.Length)) > 0)
+        audio |= buffer.AsSpan(0, framesRead).ContainsAnyExcept((byte)0);
+    Console.WriteLine($"WAV {reader.TotalTime.TotalSeconds:F3} seconds, {reader.WaveFormat}, signal {audio}");
+    return audio ? 0 : 1;
+}
 if (args is not ["--live"])
 {
-    Console.Error.WriteLine("Run without arguments for offline tests. --live requires a model and speakers.");
+    Console.Error.WriteLine("Run offline tests, --speech-file NEW.wav for Windows speech, or --live for Kokoro and speakers.");
     return 2;
 }
 
